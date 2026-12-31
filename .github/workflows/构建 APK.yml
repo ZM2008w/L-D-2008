@@ -1,0 +1,95 @@
+# 点按朗读 GitHub Actions 构建脚本
+# 用法：Actions → 构建 APK → Run workflow
+name: 构建 APK
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-apk:
+    name: 构建点按朗读 APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 设置 JDK 17
+        uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+
+      - name: 安装 Android SDK 组件
+        uses: android-actions/setup-android@v3
+        with:
+          packages: 'platforms;android-35 build-tools;34.0.0 build-tools;35.0.0 platform-tools'
+
+      - name: 安装 Gradle 8.7
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: 准备 debug 签名并修正路径
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/.android"
+          if [ ! -f "$HOME/.android/debug.keystore" ]; then
+            keytool -genkeypair               -keystore "$HOME/.android/debug.keystore"               -storepass android -alias androiddebugkey -keypass android               -keyalg RSA -keysize 2048 -validity 10000               -dname "CN=Android Debug,O=Android,C=US" -noprompt
+          fi
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path('build.gradle')
+          s = p.read_text(encoding='utf-8')
+          old = "storeFile file('/home/user/.android/debug.keystore')"
+          new = "storeFile new File(System.getProperty('user.home'), '.android/debug.keystore')"
+          if old in s:
+              s = s.replace(old, new)
+              p.write_text(s, encoding='utf-8')
+              print('已把写死的签名路径改成当前用户的 HOME 路径')
+          elif new in s:
+              print('签名路径已经是 HOME 路径，跳过')
+          else:
+              raise SystemExit('build.gradle 里没找到预期的 debug.keystore 配置')
+          PY
+
+      - name: 写入 local.properties
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "sdk.dir=$ANDROID_HOME" > local.properties
+          cat local.properties
+
+      - name: 构建 Debug APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          gradle assembleDebug --no-daemon --stacktrace
+          ls -lh build/outputs/apk/debug/
+
+      - name: 整理 APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          cp build/outputs/apk/debug/tapread-debug.apk "点按朗读-debug.apk"
+          ls -lh "点按朗读-debug.apk"
+
+      - name: 上传 APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: tapread-debug-apk
+          path: 点按朗读-debug.apk
+          retention-days: 30
+
+      - name: 创建草稿 Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh release create "tapread-build-${{ github.run_number }}" "点按朗读-debug.apk"             --target "$GITHUB_SHA"             --title "点按朗读 构建 ${{ github.run_number }}"             --notes "GitHub Actions 自动构建的 debug 测试包"             --draft
