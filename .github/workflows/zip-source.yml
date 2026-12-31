@@ -1,0 +1,38 @@
+# 把仓库里的源码压缩包解压成真实文件并提交
+# 用法：先用 GitHub 网页把 zip 传进仓库（Add file → Upload files），再跑这个 workflow
+# 需要 Read and write 权限
+
+name: 解压源码包
+
+on:
+  workflow_dispatch:
+    inputs:
+      zip_path:
+        description: "仓库里的压缩包路径（默认 Doubao.zip）"
+        required: true
+        default: "Doubao.zip"
+      target:
+        description: "解压到哪个目录，根目录填 ."
+        required: true
+        default: "."
+      delete_zip:
+        description: "解压成功后删掉压缩包（true/false）"
+        required: true
+        default: "true"
+
+permissions:
+  contents: write
+
+jobs:
+  unzip:
+    name: 解压并提交
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 解压并覆盖
+        env:
+          ZIP_PATH: ${{ inputs.zip_path }}
