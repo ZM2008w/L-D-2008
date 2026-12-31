@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">点按朗读</string>
+    <string name="accessibility_description">屏幕右侧会有一个悬浮按钮，点一下进入点读状态，再点屏幕文字即可朗读。仅使用系统自带朗读引擎，不联网。</string>
+    <string name="hint_title">使用步骤</string>
+    <string name="hint_body">1. 点下方按钮，在系统无障碍里找到“点按朗读”并开启。\n2. 屏幕右侧出现一根小竖条。\n3. 点一下竖条变“停止”，进入点读。\n4. 点文字读出来，点按钮正常点进去，左右滑正常翻页。\n5. 点“停止”退出，收回竖条。\n6. 竖条按住能拖到任意位置。</string>
+    <string name="settings_title">设置</string>
+    <string name="master_on">开</string>
+    <string name="master_off">关</string>
+    <string name="a11y_on">无障碍：已开启</string>
+    <string name="a11y_off">无障碍：已关闭，点这里去打开</string>
+    <string name="hint_switch">点读提示音（进入点读时念一句提示）</string>
+    <string name="pill_switch">小竖条样式（关掉后收起显示“读”按钮）</string>
+    <string name="speak_lock_switch">锁屏时继续朗读（关掉则锁屏停止）</string>
+    <string name="leave_continue_switch">离开可朗读页面后继续朗读（关掉则离开就停）</string>
+    <string name="debug_switch">调试信息（点读时念控件类型；识屏翻译时在屏幕显示大字调试过程）</string>
+    <string name="hide_icon_switch">隐藏桌面图标（藏了以后长按小竖条点“设置”还能进来）</string>
+    <string name="blacklist_title">可以朗读的应用：打勾的能朗读、显示小竖条；没打勾的不显示、不能朗读</string>
+    <string name="blacklist_btn">选择哪些应用可以朗读</string>
+    <string name="blacklist_empty">还没选择：全部应用都能朗读</string>
+    <string name="scroll_idle">滑动让行：350 毫秒无滑动就恢复点读（越小恢复越快）</string>
+    <string name="open_settings">去开启无障碍</string>
+    <string name="ocr_button_switch">屏幕识屏按钮（打开后屏幕上多一个“识屏”小按钮，点一下识屏；关掉按钮消失）</string>
+    <string name="niu_key_title">小牛翻译 Key（识屏结果里点“小牛翻译”时用；不填就用微软翻译）</string>
+    <string name="trans_primary_switch">翻译优先用微软（关掉则优先用小牛；主翻译失败会自动换另一个）</string>
+    <string name="trans_engine_title">首选翻译引擎（失败会自动换下一个）</string>
+    <string-array name="trans_engine_options">
+        <item>微软 Edge</item>
+        <item>小牛</item>
+        <item>百度</item>
+    </string-array>
+    <string name="baidu_appid_title">百度翻译 APPID（百度翻译开放平台·通用文本翻译）</string>
+    <string name="baidu_key_title">百度翻译 密钥</string>
+    <string name="trans_dir_title">翻译方向（识屏结果点“翻译”时用）</string>
+    <string-array name="trans_dir_options">
+        <item>自动判断</item>
+        <item>英译中（外语翻成中文）</item>
+        <item>中译英（中文翻成英文）</item>
+    </string-array>
+</resources>
