@@ -1,0 +1,99 @@
+# 把仓库里的源码压缩包解压成真实文件并提交
+# 用法：先用 GitHub 网页把 zip 传进仓库（Add file → Upload files），再跑这个 workflow
+# 需要 Read and write 权限
+name: 解压源码包
+
+on:
+  workflow_dispatch:
+    inputs:
+      zip_path:
+        description: "仓库里的压缩包路径（默认 Doubao.zip）"
+        required: true
+        default: "Doubao.zip"
+      target:
+        description: "解压到哪个目录，根目录填 ."
+        required: true
+        default: "."
+      delete_zip:
+        description: "解压成功后删掉压缩包（true/false）"
+        required: true
+        default: "true"
+
+permissions:
+  contents: write
+
+jobs:
+  unzip:
+    name: 解压并提交
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 解压并覆盖
+        env:
+          ZIP_PATH: ${{ inputs.zip_path }}
+          TARGET: ${{ inputs.target }}
+          DELETE_ZIP: ${{ inputs.delete_zip }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ ! -f "$ZIP_PATH" ]; then
+            echo "::error::仓库里找不到压缩包：$ZIP_PATH"
+            find . -maxdepth 2 -type f -name '*.zip' -print || true
+            exit 1
+          fi
+          echo "开始解压：$ZIP_PATH -> $TARGET"
+          rm -rf /tmp/unzip_src && mkdir -p /tmp/unzip_src
+          unzip -q -o "$ZIP_PATH" -d /tmp/unzip_src
+          rm -rf /tmp/unzip_src/__MACOSX
+          find /tmp/unzip_src -name '.DS_Store' -delete || true
+
+          # 如果压缩包里只套了一层文件夹，就把里面那层直接铺到目标目录
+          SRC="/tmp/unzip_src"
+          COUNT=$(find "$SRC" -mindepth 1 -maxdepth 1 | wc -l | tr -d ' ')
+          ONE=$(find "$SRC" -mindepth 1 -maxdepth 1 | head -n 1)
+          if [ "$COUNT" = "1" ] && [ -d "$ONE" ]; then
+            SRC="$ONE"
+            echo "检测到外层文件夹，自动铺平：$(basename "$ONE")"
+          fi
+
+          if [ "$TARGET" = "." ] || [ -z "$TARGET" ]; then
+            cp -a "$SRC"/. .
+          else
+            mkdir -p "$TARGET"
+            cp -a "$SRC"/. "$TARGET"/
+          fi
+
+          case "${DELETE_ZIP,,}" in
+            true|1|yes|y)
+              rm -f "$ZIP_PATH"
+              echo "已删除压缩包：$ZIP_PATH"
+              ;;
+            *)
+              echo "保留压缩包：$ZIP_PATH"
+              ;;
+          esac
+
+          echo "解压完成，改动预览："
+          git config core.quotepath false
+          git status --short | head -40
+
+      - name: 提交并推送
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          if git diff --cached --quiet; then
+            echo "没有需要提交的改动"
+            exit 0
+          fi
+          git commit -m "解压源码包"
+          git push origin HEAD || {
+            echo "::error::推送失败：到 Settings → Actions → General → Workflow permissions 改成 Read and write permissions 后重跑"
+            exit 1
+          }
