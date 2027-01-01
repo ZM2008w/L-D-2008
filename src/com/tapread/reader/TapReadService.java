@@ -96,6 +96,11 @@ public class TapReadService extends AccessibilityService {
     private android.content.BroadcastReceiver screenReceiver;
     private boolean clipBypass = false;      // 剪贴板朗读期间跳过黑名单
     private String lastUtteranceId = "";
+    private String lastSpokenText = "";
+    private long lastSpeakAt = 0;
+    private int speakSession = 0;
+    private boolean forwardingTap = false;
+    private int forwardTapToken = 0;
     private View menuView;
     private WindowManager.LayoutParams menuParams;
     private int ttsRetry = 0;
@@ -408,6 +413,10 @@ public class TapReadService extends AccessibilityService {
                     return true;
                 }
                 case MotionEvent.ACTION_UP:
+                    if (forwardingTap) {
+                        // 正在让路给输入框的原生轻点，别把这次触摸当成新的点读
+                        return true;
+                    }
                     if (sliding) {
                         long dur = SystemClock.uptimeMillis() - downTime;
                         forwardSwipe(downX, downY, ev.getRawX(), ev.getRawY(), dur);
@@ -1049,19 +1058,25 @@ public class TapReadService extends AccessibilityService {
 
     // 输入框需要原生点击来定位光标/弹出键盘：临时让开覆盖层后注入一次真实轻点
     private void forwardTap(final float x, final float y) {
+        final int token = ++forwardTapToken;
+        forwardingTap = true;
         setOverlayTouchable(false);
         final Runnable restore = new Runnable() {
             @Override
             public void run() {
+                if (token != forwardTapToken) return;
+                forwardingTap = false;
                 if (state == STATE_ACTIVE && !scrollHold) {
                     setOverlayTouchable(true);
                 }
             }
         };
-        final long waitMs = Math.max(40, Math.min(swipeDelay, 120));
+        // 等窗口管理器真正把覆盖层让开后再注入，避免轻点又打回覆盖层形成“重复朗读”
+        final long waitMs = 120;
         handler.postDelayed(new Runnable() {
             @Override
             public void run() {
+                if (token != forwardTapToken) return;
                 try {
                     Path path = new Path();
                     path.moveTo(x, y);
@@ -1071,7 +1086,7 @@ public class TapReadService extends AccessibilityService {
                     dispatchGesture(gd, new GestureResultCallback() {
                         @Override
                         public void onCompleted(GestureDescription g) {
-                            handler.postDelayed(restore, 50);
+                            handler.postDelayed(restore, 80);
                         }
 
                         @Override
@@ -1084,7 +1099,7 @@ public class TapReadService extends AccessibilityService {
                 }
             }
         }, waitMs);
-        handler.postDelayed(restore, waitMs + 350);
+        handler.postDelayed(restore, waitMs + 500);
     }
 
     private void setOverlayTouchable(boolean touchable) {
@@ -1277,6 +1292,11 @@ public class TapReadService extends AccessibilityService {
 
     private void speak(String text) {
         if (text == null || text.length() == 0) return;
+        long now = SystemClock.uptimeMillis();
+        // 同一段文字被连续重复触发时，不让旧的还没念完就被 FLUSH 打断重来
+        if (text.equals(lastSpokenText) && now - lastSpeakAt < 700) return;
+        lastSpokenText = text;
+        lastSpeakAt = now;
         if (tts != null && ttsReady) {
             doSpeak(text);
         } else {
@@ -1298,6 +1318,7 @@ public class TapReadService extends AccessibilityService {
     // 所以长文本按上限切段，第一段 FLUSH、后面 ADD 排队，听起来还是连着念。
     private void doSpeak(String text) {
         if (tts == null || !ttsReady) return;
+        final int session = ++speakSession;
         int max = 3600;
         try {
             int m = TextToSpeech.getMaxSpeechInputLength();
@@ -1326,8 +1347,9 @@ public class TapReadService extends AccessibilityService {
             }
             String part = text.substring(start, end);
             int mode = (idx == 0) ? TextToSpeech.QUEUE_FLUSH : TextToSpeech.QUEUE_ADD;
-            tts.speak(part, mode, null, "tapread" + idx);
-            lastUtteranceId = "tapread" + idx;
+            String uid = "tapread_" + session + "_" + idx;
+            tts.speak(part, mode, null, uid);
+            lastUtteranceId = uid;
             start = end;
             idx++;
             if (idx > 500) break;
