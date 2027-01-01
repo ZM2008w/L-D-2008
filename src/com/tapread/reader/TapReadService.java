@@ -34,6 +34,9 @@ import android.view.WindowManager;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.accessibility.AccessibilityWindowInfo;
 import java.util.List;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
 import android.widget.Button;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
@@ -105,6 +108,10 @@ public class TapReadService extends AccessibilityService {
     private WindowManager.LayoutParams menuParams;
     private int ttsRetry = 0;
     private int state = STATE_COLLAPSED;
+
+    // 点按兜底：节点树取不到文字时，截屏识别点按位置那一行
+    private boolean tapOcrBusy = false;
+    private int tapOcrGen = 0;
 
     // ==== 识屏 / 翻译 ====
     private boolean ocrButtonEnabled = false;
@@ -978,6 +985,7 @@ public class TapReadService extends AccessibilityService {
         clipBypass = false;
         continueReading = false;
         catchKeyboardTap = false;
+        tapOcrGen++;
         scrollHold = false;
         handler.removeCallbacks(restoreTask);
         if (hardRestoreTask != null) handler.removeCallbacks(hardRestoreTask);
@@ -1139,32 +1147,383 @@ public class TapReadService extends AccessibilityService {
     }
 
     private void handleTap(float x, float y) {
-        AccessibilityNodeInfo root = getRootInActiveWindow();
-        if (root == null) {
-            if (debugInfo) debugToast("拿不到窗口节点");
-            return;
-        }
+        final int gen = ++tapOcrGen;
+        if (handleNodeTap(x, y)) return;
+        if (debugInfo) debugToast("节点没读到文字，截屏识别");
+        startTapOcr(x, y, gen);
+    }
+
+    // 当前活动窗口 + 所有覆盖在点按位置上的窗口，都找一遍文字；
+    // 找到输入框或文字就处理并返回 true；都没找到返回 false 交给截屏识别兜底。
+    private boolean handleNodeTap(float x, float y) {
+        List<AccessibilityNodeInfo> roots = collectTapRoots(x, y);
         try {
-            String editText = findEditableText(root, (int) x, (int) y);
-            if (editText != null) {
-                // 输入框只朗读，不再注入轻点去动光标/弹键盘；要编辑时点键盘或点悬浮按钮停止朗读
-                if (editText.length() > 0) {
-                    if (debugInfo) debugToast("文字 EditText " + editText);
-                    speak(editText);
+            boolean sawRoot = false;
+            for (int i = 0; i < roots.size(); i++) {
+                AccessibilityNodeInfo root = roots.get(i);
+                if (root == null) continue;
+                sawRoot = true;
+                try {
+                    String editText = findEditableText(root, (int) x, (int) y);
+                    if (editText != null) {
+                        // 输入框只朗读，不再注入轻点去动光标/弹键盘；要编辑时点键盘或点悬浮按钮停止朗读
+                        if (editText.length() > 0) {
+                            if (debugInfo) debugToast("文字 EditText " + editText);
+                            speak(editText);
+                        }
+                        return true;
+                    }
+                    if (findTextAndSpeak(root, (int) x, (int) y)) return true;
+                } catch (Exception e) {
                 }
-                return;
             }
-            boolean read = findTextAndSpeak(root, (int) x, (int) y);
-            if (!read) {
-                if (debugInfo) {
-                    int n = countTextNodes(root);
-                    debugToast("没读到文字，转点控件。整页文字节点 " + n + " 个");
+            if (!sawRoot && debugInfo) debugToast("拿不到窗口节点");
+            return false;
+        } finally {
+            for (int i = 0; i < roots.size(); i++) {
+                AccessibilityNodeInfo root = roots.get(i);
+                if (root != null) {
+                    try {
+                        root.recycle();
+                    } catch (Exception e) {
+                    }
                 }
-                findControlAndClick(root, (int) x, (int) y);
+            }
+        }
+    }
+
+    // 收集点按位置上的窗口根节点，按窗口层级从上到下；当前活动窗口排最前
+    private List<AccessibilityNodeInfo> collectTapRoots(float x, float y) {
+        List<AccessibilityNodeInfo> roots = new ArrayList<AccessibilityNodeInfo>();
+        int ix = (int) x;
+        int iy = (int) y;
+
+        AccessibilityNodeInfo active = null;
+        try {
+            active = getRootInActiveWindow();
+        } catch (Exception e) {
+        }
+        if (active != null) {
+            Rect ab = new Rect();
+            boolean gotBounds = false;
+            try {
+                active.getBoundsInScreen(ab);
+                gotBounds = ab.width() > 0 && ab.height() > 0;
+            } catch (Exception e) {
+            }
+            if (!gotBounds || ab.contains(ix, iy)) {
+                roots.add(active);
+            } else {
+                try {
+                    active.recycle();
+                } catch (Exception e) {
+                }
+            }
+        }
+
+        try {
+            List<AccessibilityWindowInfo> windows = getWindows();
+            if (windows != null && !windows.isEmpty()) {
+                List<AccessibilityWindowInfo> sorted = new ArrayList<AccessibilityWindowInfo>(windows);
+                try {
+                    Collections.sort(sorted, new Comparator<AccessibilityWindowInfo>() {
+                        @Override
+                        public int compare(AccessibilityWindowInfo a, AccessibilityWindowInfo b) {
+                            int la = a != null ? a.getLayer() : 0;
+                            int lb = b != null ? b.getLayer() : 0;
+                            return lb - la;
+                        }
+                    });
+                } catch (Exception e) {
+                }
+                for (int i = 0; i < sorted.size(); i++) {
+                    AccessibilityWindowInfo win = sorted.get(i);
+                    if (win == null) continue;
+                    Rect wb = new Rect();
+                    try {
+                        win.getBoundsInScreen(wb);
+                    } catch (Exception e) {
+                        continue;
+                    }
+                    if (!wb.contains(ix, iy)) continue;
+                    AccessibilityNodeInfo r = null;
+                    try {
+                        r = win.getRoot();
+                    } catch (Exception e) {
+                    }
+                    if (r != null) roots.add(r);
+                }
+            }
+        } catch (Exception e) {
+        }
+        return roots;
+    }
+
+    // 截屏 OCR 没识别到文字时，才按原来的逻辑点下面的控件
+    private void clickControlAt(float x, float y) {
+        List<AccessibilityNodeInfo> roots = collectTapRoots(x, y);
+        try {
+            for (int i = 0; i < roots.size(); i++) {
+                AccessibilityNodeInfo root = roots.get(i);
+                if (root == null) continue;
+                try {
+                    if (findControlAndClick(root, (int) x, (int) y)) return;
+                } catch (Exception e) {
+                }
             }
         } finally {
-            root.recycle();
+            for (int i = 0; i < roots.size(); i++) {
+                AccessibilityNodeInfo root = roots.get(i);
+                if (root != null) {
+                    try {
+                        root.recycle();
+                    } catch (Exception e) {
+                    }
+                }
+            }
         }
+    }
+
+    // 截屏识别点按位置附近的文字：先裁出点按上下各一段，识别后只取点按那一行/同段换行
+    private void startTapOcr(final float x, final float y, final int gen) {
+        if (gen != tapOcrGen || state != STATE_ACTIVE) return;
+        if (Build.VERSION.SDK_INT < 30 || ocrBusy) {
+            clickControlAt(x, y);
+            return;
+        }
+        if (tapOcrBusy) {
+            if (debugInfo) debugToast("正在识别文字");
+            return;
+        }
+        tapOcrBusy = true;
+        try {
+            takeScreenshot(Display.DEFAULT_DISPLAY, getMainExecutor(), new TakeScreenshotCallback() {
+                @Override
+                public void onSuccess(ScreenshotResult result) {
+                    Bitmap bmp = null;
+                    try {
+                        HardwareBuffer hb = result.getHardwareBuffer();
+                        Bitmap hbmp = Bitmap.wrapHardwareBuffer(hb, result.getColorSpace());
+                        if (hbmp != null) {
+                            bmp = hbmp.copy(Bitmap.Config.ARGB_8888, false);
+                        }
+                        try {
+                            hb.close();
+                        } catch (Exception e) {
+                        }
+                    } catch (Throwable t) {
+                        bmp = null;
+                    }
+                    if (bmp == null) {
+                        tapOcrBusy = false;
+                        if (gen == tapOcrGen && state == STATE_ACTIVE) clickControlAt(x, y);
+                        return;
+                    }
+                    int top = Math.max(0, (int) y - dp(140));
+                    int bottom = Math.min(bmp.getHeight(), (int) y + dp(140));
+                    Bitmap crop = null;
+                    final int offY = top;
+                    try {
+                        if (bottom > top && bmp.getWidth() > 0) {
+                            crop = Bitmap.createBitmap(bmp, 0, top, bmp.getWidth(), bottom - top);
+                        }
+                    } catch (Throwable t) {
+                        crop = null;
+                    }
+                    try {
+                        bmp.recycle();
+                    } catch (Exception e) {
+                    }
+                    final Bitmap ocrBmp = crop;
+                    if (ocrBmp == null) {
+                        tapOcrBusy = false;
+                        if (gen == tapOcrGen && state == STATE_ACTIVE) clickControlAt(x, y);
+                        return;
+                    }
+                    final int tapX = (int) x;
+                    final int tapY = (int) y - offY;
+                    try {
+                        final TextRecognizer rec = TextRecognition.getClient(
+                                new ChineseTextRecognizerOptions.Builder().build());
+                        InputImage img = InputImage.fromBitmap(ocrBmp, 0);
+                        rec.process(img).addOnSuccessListener(new OnSuccessListener<Text>() {
+                            @Override
+                            public void onSuccess(Text text) {
+                                tapOcrBusy = false;
+                                try {
+                                    rec.close();
+                                } catch (Exception e) {
+                                }
+                                String s = pickTapOcrText(text, ocrBmp, tapX, tapY);
+                                try {
+                                    ocrBmp.recycle();
+                                } catch (Exception e) {
+                                }
+                                if (gen != tapOcrGen || state != STATE_ACTIVE) return;
+                                if (s != null && s.trim().length() > 0) {
+                                    speak(s.trim());
+                                } else {
+                                    clickControlAt(x, y);
+                                }
+                            }
+                        }).addOnFailureListener(new OnFailureListener() {
+                            @Override
+                            public void onFailure(Exception e) {
+                                tapOcrBusy = false;
+                                try {
+                                    rec.close();
+                                } catch (Exception ex) {
+                                }
+                                try {
+                                    ocrBmp.recycle();
+                                } catch (Exception ex) {
+                                }
+                                if (gen == tapOcrGen && state == STATE_ACTIVE) clickControlAt(x, y);
+                            }
+                        });
+                    } catch (Throwable t) {
+                        tapOcrBusy = false;
+                        try {
+                            ocrBmp.recycle();
+                        } catch (Exception ex) {
+                        }
+                        if (gen == tapOcrGen && state == STATE_ACTIVE) clickControlAt(x, y);
+                    }
+                }
+
+                @Override
+                public void onFailure(int errorCode) {
+                    tapOcrBusy = false;
+                    if (gen == tapOcrGen && state == STATE_ACTIVE) clickControlAt(x, y);
+                }
+            });
+        } catch (Throwable t) {
+            tapOcrBusy = false;
+            if (gen == tapOcrGen && state == STATE_ACTIVE) clickControlAt(x, y);
+        }
+    }
+
+    // 取 OCR 结果里点按位置那一行，并把同一段里紧挨着、字高和字色接近的换行一起拼上
+    private String pickTapOcrText(Text text, Bitmap bmp, int x, int y) {
+        if (text == null || bmp == null) return "";
+        Text.TextBlock bestBlock = null;
+        int bestBlockIdx = -1;
+        int bestLineIdx = -1;
+        Rect bestBox = null;
+        long bestDist = Long.MAX_VALUE;
+        int pad = dp(12);
+        List<Text.TextBlock> blocks = text.getTextBlocks();
+        if (blocks == null) return "";
+        for (int bi = 0; bi < blocks.size(); bi++) {
+            Text.TextBlock blk = blocks.get(bi);
+            if (blk == null) continue;
+            List<Text.Line> lines = blk.getLines();
+            if (lines == null) continue;
+            for (int li = 0; li < lines.size(); li++) {
+                Text.Line ln = lines.get(li);
+                if (ln == null) continue;
+                String s = ln.getText();
+                Rect r = ln.getBoundingBox();
+                if (s == null || s.trim().length() == 0 || r == null || r.width() <= 0 || r.height() <= 0) continue;
+                int dx = 0;
+                if (x < r.left) dx = r.left - x;
+                else if (x > r.right) dx = x - r.right;
+                int dy = 0;
+                if (y < r.top) dy = r.top - y;
+                else if (y > r.bottom) dy = y - r.bottom;
+                if (dx <= pad && dy <= pad) {
+                    long d = (long) dx * dx + (long) dy * dy;
+                    if (d < bestDist) {
+                        bestDist = d;
+                        bestBlock = blk;
+                        bestBlockIdx = bi;
+                        bestLineIdx = li;
+                        bestBox = new Rect(r);
+                    }
+                }
+            }
+        }
+        if (bestBlock == null || bestBox == null) return "";
+        List<Text.Line> lines = bestBlock.getLines();
+        if (lines == null || bestLineIdx < 0 || bestLineIdx >= lines.size()) return "";
+        int lineH = Math.max(1, bestBox.height());
+        int tapContrast = lineContrast(bmp, bestBox);
+
+        int start = bestLineIdx;
+        Rect curBox = new Rect(bestBox);
+        while (start - 1 >= 0) {
+            Text.Line prev = lines.get(start - 1);
+            if (!canJoinOcrLine(prev, curBox, lineH, pad, tapContrast, bmp, true)) break;
+            Rect pr = prev.getBoundingBox();
+            if (pr != null) curBox = new Rect(pr);
+            start--;
+        }
+        int end = bestLineIdx;
+        curBox = new Rect(bestBox);
+        while (end + 1 < lines.size()) {
+            Text.Line next = lines.get(end + 1);
+            if (!canJoinOcrLine(next, curBox, lineH, pad, tapContrast, bmp, false)) break;
+            Rect nr = next.getBoundingBox();
+            if (nr != null) curBox = new Rect(nr);
+            end++;
+        }
+
+        StringBuilder sb = new StringBuilder();
+        for (int i = start; i <= end; i++) {
+            Text.Line ln = lines.get(i);
+            if (ln == null) continue;
+            String s = ln.getText();
+            if (s == null) continue;
+            s = s.trim();
+            if (s.length() == 0) continue;
+            if (sb.length() > 0) {
+                char last = sb.charAt(sb.length() - 1);
+                char first = s.charAt(0);
+                boolean cjkLast = last >= 0x4e00 && last <= 0x9fff;
+                boolean cjkFirst = first >= 0x4e00 && first <= 0x9fff;
+                if (!cjkLast && !cjkFirst && last != '，' && last != '。' && last != ',' && last != '-') {
+                    sb.append(' ');
+                }
+            }
+            sb.append(s);
+        }
+        return sb.toString();
+    }
+
+    private boolean canJoinOcrLine(Text.Line ln, Rect baseBox, int lineH, int pad,
+                                   int tapContrast, Bitmap bmp, boolean above) {
+        if (ln == null) return false;
+        String s = ln.getText();
+        Rect r = ln.getBoundingBox();
+        if (s == null || s.trim().length() == 0 || r == null || r.width() <= 0 || r.height() <= 0) return false;
+        if (Math.abs(r.height() - lineH) > Math.max(dp(6), lineH * 45 / 100)) return false;
+        if (Math.abs(r.left - baseBox.left) > Math.max(dp(18), lineH * 2)) return false;
+        int gap = above ? (baseBox.top - r.bottom) : (r.top - baseBox.bottom);
+        if (gap < -dp(4) || gap > Math.max(dp(8), lineH * 90 / 100)) return false;
+        // 用户名、时间地点这些灰字对比度明显比正文低，避免把用户名一起念进来
+        int contrast = lineContrast(bmp, r);
+        if (contrast < 110 || contrast * 100 < Math.max(110, tapContrast) * 68) return false;
+        return true;
+    }
+
+    private int lineContrast(Bitmap bmp, Rect box) {
+        if (bmp == null || box == null || box.width() <= 0 || box.height() <= 0) return 0;
+        int left = Math.max(0, box.left);
+        int top = Math.max(0, box.top);
+        int right = Math.min(bmp.getWidth(), box.right);
+        int bottom = Math.min(bmp.getHeight(), box.bottom);
+        if (left >= right || top >= bottom) return 0;
+        int step = Math.max(1, Math.min(box.width(), box.height()) / 18);
+        int min = 255, max = 0;
+        for (int yy = top; yy < bottom; yy += step) {
+            for (int xx = left; xx < right; xx += step) {
+                int px = bmp.getPixel(xx, yy);
+                int lum = (299 * Color.red(px) + 587 * Color.green(px) + 114 * Color.blue(px)) / 1000;
+                if (lum < min) min = lum;
+                if (lum > max) max = lum;
+            }
+        }
+        return max - min;
     }
 
     // 统计整棵节点树里"有文字或描述"的非控件节点数量，用于排查读不出
