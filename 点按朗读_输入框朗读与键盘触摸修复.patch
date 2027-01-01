@@ -1,0 +1,208 @@
+diff --git a/res/xml/accessibility_service_config.xml b/res/xml/accessibility_service_config.xml
+index 25a64e0..ce26717 100644
+--- a/res/xml/accessibility_service_config.xml
++++ b/res/xml/accessibility_service_config.xml
+@@ -2,7 +2,7 @@
+ <accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
+     android:accessibilityEventTypes="typeAllMask"
+     android:accessibilityFeedbackType="feedbackSpoken"
+-    android:accessibilityFlags="flagDefault|flagEnableAccessibilityVolume|flagIncludeNotImportantViews"
++    android:accessibilityFlags="flagDefault|flagEnableAccessibilityVolume|flagIncludeNotImportantViews|flagRetrieveInteractiveWindows"
+     android:canPerformGestures="true"
+     android:canRetrieveWindowContent="true"
+     android:canTakeScreenshot="true"
+diff --git a/src/com/tapread/reader/TapReadService.java b/src/com/tapread/reader/TapReadService.java
+index 0dd90e3..c2bd374 100644
+--- a/src/com/tapread/reader/TapReadService.java
++++ b/src/com/tapread/reader/TapReadService.java
+@@ -32,6 +32,8 @@ import android.view.MotionEvent;
+ import android.view.View;
+ import android.view.WindowManager;
+ import android.view.accessibility.AccessibilityNodeInfo;
++import android.view.accessibility.AccessibilityWindowInfo;
++import java.util.List;
+ import android.widget.Button;
+ import android.widget.FrameLayout;
+ import android.widget.LinearLayout;
+@@ -68,6 +70,12 @@ public class TapReadService extends AccessibilityService {
+     private Button floatBtn;
+     private View overlay;
+     private WindowManager.LayoutParams overlayParams;
++    private final Runnable imeOverlayTask = new Runnable() {
++        @Override
++        public void run() {
++            refreshImeOverlay();
++        }
++    };
+     private TextToSpeech tts;
+     private boolean ttsReady = false;
+     private boolean hintEnabled = true;
+@@ -212,6 +220,7 @@ public class TapReadService extends AccessibilityService {
+         loadLauncherPkgs();
+         showOverlay();
+         showFloatButton();
++        scheduleImeOverlayRefresh();
+         if (ocrButtonEnabled) showOcrButton();
+         registerScreenReceiver();
+     }
+@@ -927,6 +936,7 @@ public class TapReadService extends AccessibilityService {
+     private void activate() {
+         state = STATE_ACTIVE;
+         applyState();
++        refreshImeOverlay();
+         setOverlayTouchable(true);
+         ensureVolume();
+         setFloatVisible(true);
+@@ -966,6 +976,117 @@ public class TapReadService extends AccessibilityService {
+         }
+     }
+ 
++    private void scheduleImeOverlayRefresh() {
++        handler.removeCallbacks(imeOverlayTask);
++        handler.postDelayed(imeOverlayTask, 40);
++    }
++
++    // 键盘弹出时把全屏朗读覆盖层缩到键盘上方，键盘区域不拦截触摸，直接交给输入法
++    private void refreshImeOverlay() {
++        if (overlay == null || overlayParams == null || wm == null) return;
++        int desiredHeight = WindowManager.LayoutParams.MATCH_PARENT;
++        try {
++            List<AccessibilityWindowInfo> windows = getWindows();
++            if (windows != null) {
++                int screenH = getResources().getDisplayMetrics().heightPixels;
++                int imeTop = -1;
++                for (AccessibilityWindowInfo win : windows) {
++                    if (win == null) continue;
++                    if (win.getType() == AccessibilityWindowInfo.TYPE_INPUT_METHOD) {
++                        Rect b = new Rect();
++                        win.getBoundsInScreen(b);
++                        if (b.height() > 0 && b.top > 0 && b.top < screenH) {
++                            if (imeTop < 0 || b.top < imeTop) imeTop = b.top;
++                        }
++                    }
++                }
++                if (imeTop > 0) desiredHeight = imeTop;
++            }
++        } catch (Exception e) {
++        }
++        if (overlayParams.height != desiredHeight) {
++            overlayParams.height = desiredHeight;
++            try {
++                wm.updateViewLayout(overlay, overlayParams);
++            } catch (Exception e) {
++            }
++        }
++    }
++
++    private boolean isEditableNode(AccessibilityNodeInfo node) {
++        if (node == null) return false;
++        try {
++            if (node.isEditable()) return true;
++        } catch (Exception e) {
++        }
++        CharSequence cls = node.getClassName();
++        String clsName = cls != null ? cls.toString() : "";
++        return clsName.contains("EditText") || clsName.contains("AutoCompleteTextView")
++                || clsName.contains("SearchAutoComplete");
++    }
++
++    // 返回 null=没点到输入框；""=点到输入框但没有可读文字；非空=输入框当前文字
++    private String findEditableText(AccessibilityNodeInfo node, int x, int y) {
++        if (node == null) return null;
++        Rect r = new Rect();
++        node.getBoundsInScreen(r);
++        if (!r.contains(x, y)) return null;
++        for (int i = 0; i < node.getChildCount(); i++) {
++            AccessibilityNodeInfo child = node.getChild(i);
++            if (child != null) {
++                String res = findEditableText(child, x, y);
++                child.recycle();
++                if (res != null) return res;
++            }
++        }
++        if (isEditableNode(node)) {
++            if (node.isPassword()) return "";
++            CharSequence t = node.getText();
++            return t != null ? t.toString() : "";
++        }
++        return null;
++    }
++
++    // 输入框需要原生点击来定位光标/弹出键盘：临时让开覆盖层后注入一次真实轻点
++    private void forwardTap(final float x, final float y) {
++        setOverlayTouchable(false);
++        final Runnable restore = new Runnable() {
++            @Override
++            public void run() {
++                if (state == STATE_ACTIVE && !scrollHold) {
++                    setOverlayTouchable(true);
++                }
++            }
++        };
++        final long waitMs = Math.max(40, Math.min(swipeDelay, 120));
++        handler.postDelayed(new Runnable() {
++            @Override
++            public void run() {
++                try {
++                    Path path = new Path();
++                    path.moveTo(x, y);
++                    GestureDescription.StrokeDescription stroke =
++                            new GestureDescription.StrokeDescription(path, 0, 50);
++                    GestureDescription gd = new GestureDescription.Builder().addStroke(stroke).build();
++                    dispatchGesture(gd, new GestureResultCallback() {
++                        @Override
++                        public void onCompleted(GestureDescription g) {
++                            handler.postDelayed(restore, 50);
++                        }
++
++                        @Override
++                        public void onCancelled(GestureDescription g) {
++                            handler.post(restore);
++                        }
++                    }, null);
++                } catch (Exception e) {
++                    handler.post(restore);
++                }
++            }
++        }, waitMs);
++        handler.postDelayed(restore, waitMs + 350);
++    }
++
+     private void setOverlayTouchable(boolean touchable) {
+         if (overlay == null || overlayParams == null) return;
+         if (touchable) {
+@@ -1016,6 +1137,15 @@ public class TapReadService extends AccessibilityService {
+             return;
+         }
+         try {
++            String editText = findEditableText(root, (int) x, (int) y);
++            if (editText != null) {
++                if (editText.length() > 0) {
++                    if (debugInfo) debugToast("文字 EditText " + editText);
++                    speak(editText);
++                }
++                forwardTap(x, y);
++                return;
++            }
+             boolean read = findTextAndSpeak(root, (int) x, (int) y);
+             if (!read) {
+                 if (debugInfo) {
+@@ -1208,6 +1338,10 @@ public class TapReadService extends AccessibilityService {
+     public void onAccessibilityEvent(android.view.accessibility.AccessibilityEvent event) {
+         if (event == null) return;
+         int t = event.getEventType();
++        if (t == android.view.accessibility.AccessibilityEvent.TYPE_WINDOWS_CHANGED
++                || t == android.view.accessibility.AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
++            scheduleImeOverlayRefresh();
++        }
+         if (t == android.view.accessibility.AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+             CharSequence p = event.getPackageName();
+             if (p != null) {
+@@ -3795,6 +3929,7 @@ public class TapReadService extends AccessibilityService {
+     public void onDestroy() {
+         super.onDestroy();
+         instance = null;
++        handler.removeCallbacks(imeOverlayTask);
+         if (screenReceiver != null) {
+             try {
+                 unregisterReceiver(screenReceiver);
