@@ -13,7 +13,7 @@
     <string name="pill_switch">小竖条样式（关掉后收起显示“读”按钮）</string>
     <string name="speak_lock_switch">锁屏时继续朗读（关掉则锁屏停止）</string>
     <string name="leave_continue_switch">离开可朗读页面后继续朗读（关掉则离开就停）</string>
-    <string name="debug_switch">调试信息（点读时在屏幕显示文字调试信息；识屏翻译时在屏幕显示大字调试过程）</string>
+    <string name="debug_switch">调试信息（点读时弹出文字调试框；识屏翻译时在屏幕显示大字调试过程）</string>
     <string name="hide_icon_switch">隐藏桌面图标（藏了以后长按小竖条点“设置”还能进来）</string>
     <string name="blacklist_title">可以朗读的应用：打勾的能朗读、显示小竖条；没打勾的不显示、不能朗读</string>
     <string name="blacklist_btn">选择哪些应用可以朗读</string>
