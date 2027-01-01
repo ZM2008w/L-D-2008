@@ -9,6 +9,7 @@ import android.view.View;
 import android.widget.ArrayAdapter;
 import android.widget.Button;
 import android.widget.EditText;
+import android.widget.LinearLayout;
 import android.widget.SeekBar;
 import android.widget.Spinner;
 import android.widget.AdapterView;
@@ -414,15 +415,189 @@ public class MainActivity extends Activity {
             checked[i] = saved.contains(pkgs.get(i));
         }
 
+        final java.util.List<Integer> visible = new java.util.ArrayList<Integer>();
+        final int[] filterMode = new int[]{0};   // 0 全部，1 已启用（已勾选），2 未启用（未勾选）
+        final String[] searchText = new String[]{""};
+
+        final LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setPadding(dp(18), dp(6), dp(18), 0);
+
+        final EditText searchEdit = new EditText(this);
+        searchEdit.setHint("搜索应用名");
+        searchEdit.setSingleLine(true);
+        searchEdit.setTextSize(15);
+        root.addView(searchEdit, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+
+        final LinearLayout filterRow = new LinearLayout(this);
+        filterRow.setOrientation(LinearLayout.HORIZONTAL);
+        filterRow.setPadding(0, dp(4), 0, dp(4));
+        final Button fAll = new Button(this);
+        final Button fEnabled = new Button(this);
+        final Button fDisabled = new Button(this);
+        stylePickerButton(fAll, true);
+        stylePickerButton(fEnabled, false);
+        stylePickerButton(fDisabled, false);
+        fAll.setText("全部");
+        fEnabled.setText("已启用");
+        fDisabled.setText("未启用");
+        LinearLayout.LayoutParams flp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        flp.setMargins(0, 0, dp(8), 0);
+        filterRow.addView(fAll, flp);
+        filterRow.addView(fEnabled, new LinearLayout.LayoutParams(flp));
+        filterRow.addView(fDisabled, new LinearLayout.LayoutParams(flp));
+        root.addView(filterRow, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+
+        final LinearLayout toolRow = new LinearLayout(this);
+        toolRow.setOrientation(LinearLayout.HORIZONTAL);
+        toolRow.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        toolRow.setPadding(0, 0, 0, dp(2));
+        final TextView countView = new TextView(this);
+        countView.setTextSize(13);
+        toolRow.addView(countView, new LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+        final Button selectAll = new Button(this);
+        stylePickerButton(selectAll, true);
+        selectAll.setText("全选");
+        toolRow.addView(selectAll, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+        root.addView(toolRow, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+
+        final android.widget.ListView listView = new android.widget.ListView(this);
+        listView.setDivider(null);
+        listView.setDividerHeight(0);
+        root.addView(listView, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                Math.min(dp(360), (int) (getResources().getDisplayMetrics().heightPixels * 0.42f))));
+
+        final android.widget.BaseAdapter adapter = new android.widget.BaseAdapter() {
+            @Override
+            public int getCount() {
+                return visible.size();
+            }
+
+            @Override
+            public Object getItem(int position) {
+                return visible.get(position);
+            }
+
+            @Override
+            public long getItemId(int position) {
+                return position;
+            }
+
+            @Override
+            public View getView(int position, View convertView, android.view.ViewGroup parent) {
+                android.widget.CheckBox cb;
+                if (convertView instanceof android.widget.CheckBox) {
+                    cb = (android.widget.CheckBox) convertView;
+                } else {
+                    cb = new android.widget.CheckBox(MainActivity.this);
+                }
+                cb.setOnCheckedChangeListener(null);
+                final int idx = visible.get(position);
+                cb.setText(names.get(idx));
+                cb.setTextSize(16);
+                cb.setPadding(dp(8), dp(10), dp(8), dp(10));
+                cb.setChecked(checked[idx]);
+                cb.setOnCheckedChangeListener(new android.widget.CompoundButton.OnCheckedChangeListener() {
+                    @Override
+                    public void onCheckedChanged(android.widget.CompoundButton buttonView, boolean isChecked) {
+                        checked[idx] = isChecked;
+                        updatePickerSummary(countView, selectAll, checked, visible);
+                    }
+                });
+                return cb;
+            }
+        };
+        listView.setAdapter(adapter);
+
+        final Runnable refresh = new Runnable() {
+            @Override
+            public void run() {
+                visible.clear();
+                String q = searchText[0];
+                for (int i = 0; i < pkgs.size(); i++) {
+                    if (filterMode[0] == 1 && !checked[i]) continue;
+                    if (filterMode[0] == 2 && checked[i]) continue;
+                    if (q.length() > 0) {
+                        String nm = names.get(i).toLowerCase();
+                        String pk = pkgs.get(i).toLowerCase();
+                        if (!nm.contains(q) && !pk.contains(q)) continue;
+                    }
+                    visible.add(i);
+                }
+                adapter.notifyDataSetChanged();
+                updatePickerFilterButtons(fAll, fEnabled, fDisabled, filterMode[0]);
+                updatePickerSummary(countView, selectAll, checked, visible);
+            }
+        };
+
+        fAll.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                filterMode[0] = 0;
+                refresh.run();
+            }
+        });
+        fEnabled.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                filterMode[0] = 1;
+                refresh.run();
+            }
+        });
+        fDisabled.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                filterMode[0] = 2;
+                refresh.run();
+            }
+        });
+        searchEdit.addTextChangedListener(new android.text.TextWatcher() {
+            @Override
+            public void beforeTextChanged(CharSequence s, int start, int count, int after) {
+            }
+
+            @Override
+            public void onTextChanged(CharSequence s, int start, int before, int count) {
+            }
+
+            @Override
+            public void afterTextChanged(android.text.Editable s) {
+                searchText[0] = s == null ? "" : s.toString().trim().toLowerCase();
+                refresh.run();
+            }
+        });
+        selectAll.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                if (visible.isEmpty()) return;
+                boolean allChecked = true;
+                for (int i = 0; i < visible.size(); i++) {
+                    if (!checked[visible.get(i)]) {
+                        allChecked = false;
+                        break;
+                    }
+                }
+                boolean target = !allChecked;
+                for (int i = 0; i < visible.size(); i++) {
+                    checked[visible.get(i)] = target;
+                }
+                adapter.notifyDataSetChanged();
+                updatePickerSummary(countView, selectAll, checked, visible);
+            }
+        });
+
+        refresh.run();
+
         new android.app.AlertDialog.Builder(this)
                 .setTitle("勾选可以朗读的应用")
-                .setMultiChoiceItems(names.toArray(new String[0]), checked,
-                        new android.content.DialogInterface.OnMultiChoiceClickListener() {
-                            @Override
-                            public void onClick(android.content.DialogInterface dialog, int which, boolean isChecked) {
-                                checked[which] = isChecked;
-                            }
-                        })
+                .setView(root)
                 .setPositiveButton("保存", new android.content.DialogInterface.OnClickListener() {
                     @Override
                     public void onClick(android.content.DialogInterface dialog, int which) {
@@ -438,4 +613,50 @@ public class MainActivity extends Activity {
                 .setNegativeButton("取消", null)
                 .show();
     }
+
+    private int dp(int v) {
+        return Math.round(v * getResources().getDisplayMetrics().density);
+    }
+
+    private void stylePickerButton(Button b, boolean active) {
+        if (b == null) return;
+        b.setAllCaps(false);
+        b.setTextSize(13);
+        b.setMinWidth(0);
+        b.setMinHeight(0);
+        b.setMinimumWidth(0);
+        b.setMinimumHeight(0);
+        b.setPadding(dp(10), dp(4), dp(10), dp(4));
+        b.setBackground(roundBg(active ? 0xFFC98E8E : 0xFF8A6F6F, 14));
+        b.setTextColor(0xFFFFFFFF);
+    }
+
+    private void updatePickerFilterButtons(Button all, Button enabled, Button disabled, int mode) {
+        stylePickerButton(all, mode == 0);
+        stylePickerButton(enabled, mode == 1);
+        stylePickerButton(disabled, mode == 2);
+    }
+
+    private void updatePickerSummary(TextView countView, Button selectAll,
+                                     boolean[] checked, java.util.List<Integer> visible) {
+        int selected = 0;
+        for (int i = 0; i < checked.length; i++) {
+            if (checked[i]) selected++;
+        }
+        if (countView != null) {
+            countView.setText("已选 " + selected + " / 共 " + checked.length + " 个");
+        }
+        boolean allChecked = !visible.isEmpty();
+        for (int i = 0; i < visible.size(); i++) {
+            if (!checked[visible.get(i)]) {
+                allChecked = false;
+                break;
+            }
+        }
+        if (selectAll != null) {
+            selectAll.setEnabled(!visible.isEmpty());
+            selectAll.setText(!visible.isEmpty() && allChecked ? "取消全选" : "全选");
+        }
+    }
+
 }
