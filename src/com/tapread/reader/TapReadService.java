@@ -99,8 +99,8 @@ public class TapReadService extends AccessibilityService {
     private String lastSpokenText = "";
     private long lastSpeakAt = 0;
     private int speakSession = 0;
-    private boolean forwardingTap = false;
-    private int forwardTapToken = 0;
+    private int imeTop = -1;              // 输入法键盘在屏幕上的上边界；-1 表示键盘没弹出
+    private boolean catchKeyboardTap = false; // 朗读时接管键盘第一次触摸：一碰键盘就停止朗读
     private View menuView;
     private WindowManager.LayoutParams menuParams;
     private int ttsRetry = 0;
@@ -395,6 +395,7 @@ public class TapReadService extends AccessibilityService {
         float downY;
         long downTime;
         boolean sliding;
+        boolean keyboardTouch;
 
         @Override
         public boolean onTouch(View v, MotionEvent ev) {
@@ -404,8 +405,10 @@ public class TapReadService extends AccessibilityService {
                     downY = ev.getRawY();
                     downTime = SystemClock.uptimeMillis();
                     sliding = false;
+                    keyboardTouch = imeTop > 0 && downY >= imeTop;
                     return true;
                 case MotionEvent.ACTION_MOVE: {
+                    if (keyboardTouch) return true;
                     float dist = (float) Math.hypot(ev.getRawX() - downX, ev.getRawY() - downY);
                     if (!sliding && dist > dp(10)) {
                         sliding = true;
@@ -413,8 +416,8 @@ public class TapReadService extends AccessibilityService {
                     return true;
                 }
                 case MotionEvent.ACTION_UP:
-                    if (forwardingTap) {
-                        // 正在让路给输入框的原生轻点，别把这次触摸当成新的点读
+                    if (keyboardTouch || (imeTop > 0 && ev.getRawY() >= imeTop)) {
+                        onKeyboardTapDuringReading(ev.getRawX(), ev.getRawY());
                         return true;
                     }
                     if (sliding) {
@@ -974,6 +977,7 @@ public class TapReadService extends AccessibilityService {
         state = STATE_COLLAPSED;
         clipBypass = false;
         continueReading = false;
+        catchKeyboardTap = false;
         scrollHold = false;
         handler.removeCallbacks(restoreTask);
         if (hardRestoreTask != null) handler.removeCallbacks(hardRestoreTask);
@@ -990,28 +994,34 @@ public class TapReadService extends AccessibilityService {
         handler.postDelayed(imeOverlayTask, 40);
     }
 
-    // 键盘弹出时把全屏朗读覆盖层缩到键盘上方，键盘区域不拦截触摸，直接交给输入法
+    // 记录键盘位置并决定覆盖层高度：
+    // - 朗读时先盖住键盘，碰一下键盘就停止朗读并让开；
+    // - 没在朗读或已让开时，覆盖层只到键盘上方，键盘触摸直接交给输入法
     private void refreshImeOverlay() {
         if (overlay == null || overlayParams == null || wm == null) return;
-        int desiredHeight = WindowManager.LayoutParams.MATCH_PARENT;
+        int foundTop = -1;
         try {
             List<AccessibilityWindowInfo> windows = getWindows();
             if (windows != null) {
                 int screenH = getResources().getDisplayMetrics().heightPixels;
-                int imeTop = -1;
                 for (AccessibilityWindowInfo win : windows) {
                     if (win == null) continue;
                     if (win.getType() == AccessibilityWindowInfo.TYPE_INPUT_METHOD) {
                         Rect b = new Rect();
                         win.getBoundsInScreen(b);
                         if (b.height() > 0 && b.top > 0 && b.top < screenH) {
-                            if (imeTop < 0 || b.top < imeTop) imeTop = b.top;
+                            if (foundTop < 0 || b.top < foundTop) foundTop = b.top;
                         }
                     }
                 }
-                if (imeTop > 0) desiredHeight = imeTop;
             }
         } catch (Exception e) {
+        }
+        imeTop = foundTop;
+        int desiredHeight = WindowManager.LayoutParams.MATCH_PARENT;
+        if (imeTop > 0) {
+            desiredHeight = (state == STATE_ACTIVE && catchKeyboardTap)
+                    ? WindowManager.LayoutParams.MATCH_PARENT : imeTop;
         }
         if (overlayParams.height != desiredHeight) {
             overlayParams.height = desiredHeight;
@@ -1056,50 +1066,33 @@ public class TapReadService extends AccessibilityService {
         return null;
     }
 
-    // 输入框需要原生点击来定位光标/弹出键盘：临时让开覆盖层后注入一次真实轻点
-    private void forwardTap(final float x, final float y) {
-        final int token = ++forwardTapToken;
-        forwardingTap = true;
-        setOverlayTouchable(false);
-        final Runnable restore = new Runnable() {
-            @Override
-            public void run() {
-                if (token != forwardTapToken) return;
-                forwardingTap = false;
-                if (state == STATE_ACTIVE && !scrollHold) {
-                    setOverlayTouchable(true);
-                }
+    // 朗读时碰到键盘：停止朗读、让开键盘，并把这次按键补发给输入法（第一下就能正常打字）
+    private void onKeyboardTapDuringReading(final float x, final float y) {
+        catchKeyboardTap = false;
+        if (tts != null) {
+            try {
+                tts.stop();
+            } catch (Exception e) {
             }
-        };
-        // 等窗口管理器真正把覆盖层让开后再注入，避免轻点又打回覆盖层形成“重复朗读”
-        final long waitMs = 120;
+        }
+        // 停止后允许马上再点文字重新朗读，不被“相同文字防重复”拦住
+        lastSpokenText = "";
+        lastSpeakAt = 0;
+        refreshImeOverlay();
         handler.postDelayed(new Runnable() {
             @Override
             public void run() {
-                if (token != forwardTapToken) return;
                 try {
                     Path path = new Path();
                     path.moveTo(x, y);
                     GestureDescription.StrokeDescription stroke =
-                            new GestureDescription.StrokeDescription(path, 0, 50);
+                            new GestureDescription.StrokeDescription(path, 0, 40);
                     GestureDescription gd = new GestureDescription.Builder().addStroke(stroke).build();
-                    dispatchGesture(gd, new GestureResultCallback() {
-                        @Override
-                        public void onCompleted(GestureDescription g) {
-                            handler.postDelayed(restore, 80);
-                        }
-
-                        @Override
-                        public void onCancelled(GestureDescription g) {
-                            handler.post(restore);
-                        }
-                    }, null);
+                    dispatchGesture(gd, null, null);
                 } catch (Exception e) {
-                    handler.post(restore);
                 }
             }
-        }, waitMs);
-        handler.postDelayed(restore, waitMs + 500);
+        }, 80);
     }
 
     private void setOverlayTouchable(boolean touchable) {
@@ -1154,11 +1147,11 @@ public class TapReadService extends AccessibilityService {
         try {
             String editText = findEditableText(root, (int) x, (int) y);
             if (editText != null) {
+                // 输入框只朗读，不再注入轻点去动光标/弹键盘；要编辑时点键盘或点悬浮按钮停止朗读
                 if (editText.length() > 0) {
                     if (debugInfo) debugToast("文字 EditText " + editText);
                     speak(editText);
                 }
-                forwardTap(x, y);
                 return;
             }
             boolean read = findTextAndSpeak(root, (int) x, (int) y);
@@ -1297,6 +1290,10 @@ public class TapReadService extends AccessibilityService {
         if (text.equals(lastSpokenText) && now - lastSpeakAt < 700) return;
         lastSpokenText = text;
         lastSpeakAt = now;
+        if (state == STATE_ACTIVE && imeTop > 0) {
+            catchKeyboardTap = true;
+            refreshImeOverlay();
+        }
         if (tts != null && ttsReady) {
             doSpeak(text);
         } else {
