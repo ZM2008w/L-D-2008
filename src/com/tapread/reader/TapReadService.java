@@ -113,6 +113,10 @@ public class TapReadService extends AccessibilityService {
     private boolean tapOcrBusy = false;
     private int tapOcrGen = 0;
 
+    // 临时诊断：点按后只弹窗口/节点信息，不朗读不点击
+    private static final boolean TAP_DEBUG_PANEL = true;
+    private View tapDebugPanel;
+
     // ==== 识屏 / 翻译 ====
     private boolean ocrButtonEnabled = false;
     private Button ocrBtn;
@@ -1147,6 +1151,10 @@ public class TapReadService extends AccessibilityService {
     }
 
     private void handleTap(float x, float y) {
+        if (TAP_DEBUG_PANEL) {
+            showTapDebugPanel(x, y);
+            return;
+        }
         final int gen = ++tapOcrGen;
         if (handleNodeTap(x, y)) return;
         if (debugInfo) debugToast("节点没读到文字，截屏识别");
@@ -1526,6 +1534,316 @@ public class TapReadService extends AccessibilityService {
         return max - min;
     }
 
+    private void showTapDebugPanel(float x, float y) {
+        final String report = buildTapDebugText(x, y);
+        dismissTapDebugPanel();
+        if (wm == null) return;
+        setOverlayTouchable(false);
+
+        FrameLayout outer = new FrameLayout(this);
+        outer.setBackgroundColor(0x66000000);
+        outer.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                dismissTapDebugPanel();
+            }
+        });
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setClickable(true);
+        card.setBackground(makeBg(0xF0181818, 14));
+        int pad = dp(10);
+        card.setPadding(pad, pad, pad, pad);
+
+        LinearLayout head = new LinearLayout(this);
+        head.setOrientation(LinearLayout.HORIZONTAL);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        TextView title = new TextView(this);
+        title.setText("点按诊断信息");
+        title.setTextColor(Color.WHITE);
+        title.setTextSize(15);
+        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1);
+        head.addView(title, tlp);
+        Button copy = new Button(this);
+        copy.setAllCaps(false);
+        copy.setText("复制");
+        copy.setTextColor(Color.WHITE);
+        copy.setTextSize(13);
+        copy.setMinWidth(0);
+        copy.setMinHeight(0);
+        copy.setPadding(dp(10), dp(4), dp(10), dp(4));
+        copy.setBackground(makeBg(COLOR_ON, 12));
+        copy.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                try {
+                    android.content.ClipboardManager cm = (android.content.ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+                    if (cm != null) {
+                        cm.setPrimaryClip(android.content.ClipData.newPlainText("tapdebug", report));
+                        Toast.makeText(TapReadService.this, "已复制诊断信息", Toast.LENGTH_SHORT).show();
+                    }
+                } catch (Exception e) {
+                }
+            }
+        });
+        head.addView(copy);
+        Button close = new Button(this);
+        close.setAllCaps(false);
+        close.setText("关闭");
+        close.setTextColor(Color.WHITE);
+        close.setTextSize(13);
+        close.setMinWidth(0);
+        close.setMinHeight(0);
+        close.setPadding(dp(10), dp(4), dp(10), dp(4));
+        close.setBackground(makeBg(0xFFB3413F, 12));
+        close.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                dismissTapDebugPanel();
+            }
+        });
+        head.addView(close);
+        card.addView(head);
+
+        ScrollView sv = new ScrollView(this);
+        TextView tv = new TextView(this);
+        tv.setText(report);
+        tv.setTextColor(0xFFE8E8E8);
+        tv.setTextSize(11);
+        tv.setTypeface(android.graphics.Typeface.MONOSPACE);
+        tv.setTextIsSelectable(true);
+        tv.setPadding(0, dp(6), 0, dp(4));
+        sv.addView(tv);
+        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1);
+        card.addView(sv, slp);
+
+        int w = (int) (getResources().getDisplayMetrics().widthPixels * 0.94f);
+        int h = (int) (getResources().getDisplayMetrics().heightPixels * 0.74f);
+        FrameLayout.LayoutParams clp = new FrameLayout.LayoutParams(w, h, Gravity.CENTER);
+        outer.addView(card, clp);
+        tapDebugPanel = outer;
+        WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
+                WindowManager.LayoutParams.MATCH_PARENT,
+                WindowManager.LayoutParams.MATCH_PARENT,
+                overlayType(),
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+                PixelFormat.TRANSLUCENT);
+        lp.gravity = Gravity.TOP | Gravity.START;
+        try {
+            wm.addView(tapDebugPanel, lp);
+        } catch (Exception e) {
+            tapDebugPanel = null;
+            if (state == STATE_ACTIVE) setOverlayTouchable(true);
+        }
+    }
+
+    private void dismissTapDebugPanel() {
+        if (tapDebugPanel != null && wm != null) {
+            try {
+                wm.removeView(tapDebugPanel);
+            } catch (Exception e) {
+            }
+        }
+        tapDebugPanel = null;
+        if (state == STATE_ACTIVE && !hiddenByBlacklist) {
+            setOverlayTouchable(true);
+        }
+    }
+
+    private String buildTapDebugText(float x, float y) {
+        int ix = (int) x, iy = (int) y;
+        StringBuilder sb = new StringBuilder();
+        sb.append("点按 (").append(ix).append(",").append(iy).append(")\n");
+        sb.append("当前包 ").append(currentPkg).append("\n");
+        sb.append("屏幕 ").append(getResources().getDisplayMetrics().widthPixels)
+                .append("x").append(getResources().getDisplayMetrics().heightPixels).append("\n");
+
+        AccessibilityNodeInfo active = null;
+        try {
+            active = getRootInActiveWindow();
+        } catch (Exception e) {
+        }
+        if (active != null) {
+            sb.append("活动窗口 pkg=").append(strOf(active.getPackageName()))
+                    .append(" root=").append(strOf(active.getClassName())).append("\n");
+            int[] cnt = new int[]{0};
+            collectTapDebugNodes(active, ix, iy, 0, sb, cnt);
+            try {
+                active.recycle();
+            } catch (Exception e) {
+            }
+        } else {
+            sb.append("活动窗口 null\n");
+        }
+
+        List<AccessibilityWindowInfo> wins = null;
+        try {
+            wins = getWindows();
+        } catch (Exception e) {
+        }
+        if (wins == null || wins.isEmpty()) {
+            sb.append("getWindows 无窗口\n");
+            return sb.toString();
+        }
+        List<AccessibilityWindowInfo> sorted = new ArrayList<AccessibilityWindowInfo>(wins);
+        try {
+            Collections.sort(sorted, new Comparator<AccessibilityWindowInfo>() {
+                @Override
+                public int compare(AccessibilityWindowInfo a, AccessibilityWindowInfo b) {
+                    int la = a != null ? a.getLayer() : 0;
+                    int lb = b != null ? b.getLayer() : 0;
+                    return lb - la;
+                }
+            });
+        } catch (Exception e) {
+        }
+        sb.append("窗口数 ").append(sorted.size()).append("\n");
+        for (int wi = 0; wi < sorted.size(); wi++) {
+            AccessibilityWindowInfo win = sorted.get(wi);
+            if (win == null) continue;
+            Rect wb = new Rect();
+            try {
+                win.getBoundsInScreen(wb);
+            } catch (Exception e) {
+            }
+            AccessibilityNodeInfo root = null;
+            try {
+                root = win.getRoot();
+            } catch (Exception e) {
+            }
+            String pkg = root != null ? strOf(root.getPackageName()) : "";
+            if (getPackageName().equals(pkg)) {
+                if (root != null) {
+                    try {
+                        root.recycle();
+                    } catch (Exception e) {
+                    }
+                }
+                continue;
+            }
+            sb.append("窗口 ").append(wi + 1)
+                    .append(" type=").append(windowTypeName(win.getType()))
+                    .append(" layer=").append(win.getLayer())
+                    .append(" active=").append(win.isActive())
+                    .append(" focused=").append(win.isFocused())
+                    .append(" bounds=").append(rectStr(wb)).append("\n");
+            if (root == null) {
+                sb.append("  root=null\n");
+                continue;
+            }
+            sb.append("  pkg=").append(pkg).append(" root=").append(strOf(root.getClassName())).append("\n");
+            if (wb.contains(ix, iy)) {
+                int[] cnt = new int[]{0};
+                collectTapDebugNodes(root, ix, iy, 0, sb, cnt);
+            } else {
+                sb.append("  (点按不在窗口范围)\n");
+            }
+            try {
+                root.recycle();
+            } catch (Exception e) {
+            }
+        }
+        return sb.toString();
+    }
+
+    private void collectTapDebugNodes(AccessibilityNodeInfo node, int x, int y, int depth,
+                                      StringBuilder sb, int[] count) {
+        if (node == null || count[0] > 80) return;
+        Rect r = new Rect();
+        try {
+            node.getBoundsInScreen(r);
+        } catch (Exception e) {
+            return;
+        }
+        if (!r.contains(x, y)) return;
+        String text = "";
+        try {
+            CharSequence t = node.getText();
+            if (t != null) text = t.toString();
+        } catch (Exception e) {
+        }
+        String desc = "";
+        try {
+            CharSequence d = node.getContentDescription();
+            if (d != null) desc = d.toString();
+        } catch (Exception e) {
+        }
+        boolean clickable = false, editable = false, scrollable = false;
+        try {
+            clickable = node.isClickable();
+            editable = node.isEditable();
+            scrollable = node.isScrollable();
+        } catch (Exception e) {
+        }
+        String cls = strOf(node.getClassName());
+        boolean interesting = text.length() > 0 || desc.length() > 0 || clickable || editable || depth <= 2;
+        if (interesting && count[0] <= 80) {
+            count[0]++;
+            sb.append("  d").append(depth).append(" ").append(cls);
+            String id = "";
+            try {
+                id = node.getViewIdResourceName();
+            } catch (Exception e) {
+            }
+            if (id != null && id.length() > 0) sb.append(" id=").append(id);
+            sb.append(" text=\"").append(cleanDebug(text)).append("\"");
+            sb.append(" desc=\"").append(cleanDebug(desc)).append("\"");
+            if (clickable) sb.append(" click");
+            if (editable) sb.append(" edit");
+            if (scrollable) sb.append(" scroll");
+            sb.append(" bounds=").append(rectStr(r)).append("\n");
+            if (count[0] == 80) sb.append("  ...命中节点较多，后面省略\n");
+        }
+        if (depth >= 24) return;
+        int n = 0;
+        try {
+            n = node.getChildCount();
+        } catch (Exception e) {
+        }
+        for (int i = 0; i < n && count[0] < 80; i++) {
+            AccessibilityNodeInfo c = null;
+            try {
+                c = node.getChild(i);
+            } catch (Exception e) {
+            }
+            if (c != null) {
+                collectTapDebugNodes(c, x, y, depth + 1, sb, count);
+                try {
+                    c.recycle();
+                } catch (Exception e) {
+                }
+            }
+        }
+    }
+
+    private String strOf(CharSequence cs) {
+        return cs == null ? "" : cs.toString();
+    }
+
+    private String cleanDebug(String s) {
+        if (s == null) return "";
+        s = s.replace('\n', ' ').replace('\r', ' ');
+        if (s.length() > 90) s = s.substring(0, 90) + "…";
+        return s;
+    }
+
+    private String rectStr(Rect r) {
+        if (r == null) return "null";
+        return "[" + r.left + "," + r.top + "][" + r.right + "," + r.bottom + "]";
+    }
+
+    private String windowTypeName(int type) {
+        switch (type) {
+            case AccessibilityWindowInfo.TYPE_APPLICATION: return "APP";
+            case AccessibilityWindowInfo.TYPE_INPUT_METHOD: return "IME";
+            case AccessibilityWindowInfo.TYPE_SYSTEM: return "SYS";
+            case AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY: return "A11Y";
+            case AccessibilityWindowInfo.TYPE_SPLIT_SCREEN_DIVIDER: return "SPLIT";
+            default: return String.valueOf(type);
+        }
+    }
+
     // 统计整棵节点树里"有文字或描述"的非控件节点数量，用于排查读不出
     private int countTextNodes(AccessibilityNodeInfo node) {
         int c = 0;
@@ -1609,9 +1927,10 @@ public class TapReadService extends AccessibilityService {
     }
 
     private void debugToast(String msg) {
-        // 调试信息用朗读念出来，避免被覆盖层挡住看不到
-        if (tts != null && ttsReady) {
-            tts.speak(msg, TextToSpeech.QUEUE_FLUSH, null, "tapread_debug");
+        // 调试信息统一用屏幕文字显示，不再抢着念出来
+        try {
+            Toast.makeText(this, msg, Toast.LENGTH_SHORT).show();
+        } catch (Exception e) {
         }
     }
 
